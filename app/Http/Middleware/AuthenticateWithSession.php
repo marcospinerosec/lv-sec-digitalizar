@@ -40,6 +40,7 @@ class AuthenticateWithSession
         $excludeRoutes = [
             'documentos.no_session',
             'soap',
+            'simp2.status',
         ];
 
         $currentRoute = $request->route()->getName();

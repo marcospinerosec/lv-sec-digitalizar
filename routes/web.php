@@ -77,3 +77,6 @@ Route::post('/soap', function (Request $request) {
 })->name('soap');;
 
 
+
+// Monitor de conectividad con SIMP2 (lo consulta UptimeRobot)
+Route::get('simp2-status', App\Http\Controllers\Simp2StatusController::class)->name('simp2.status');

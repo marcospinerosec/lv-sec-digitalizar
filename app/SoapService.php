@@ -5,17 +5,16 @@ namespace App;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Http\Request;
 use GuzzleHttp\Client;
-use GuzzleHttp\Exception\ClientException;
+use GuzzleHttp\Exception\ConnectException;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Response as LaravelResponse;
 use Illuminate\Support\Facades\View;
 use App\Http\Controllers\PagoController;
 
-
 class SoapService
 {
-    const CLIENT_TOKEN = 'rDoyf7pwG5dmm7JobqCuht7TAAeGiDtX';
-    const URL ="https://core.sandbox.simp2.com/api/v1/debt";
+    const CLIENT_TOKEN = 'FAUuZptlV00Fo6Z6PCihsx9cl3PtMhon';
+    const URL ="https://core.simp2.com/api/v1/debt";
 
     public static function getHttpHeaders(){
 
@@ -28,6 +27,8 @@ class SoapService
         ];
         return $headers;
     }
+
+
 
     public function copyAll($token)
     {
@@ -67,12 +68,7 @@ class SoapService
         }
     }
 
-    public function hello($name)
-    {
-        return "Hello, $name!";
-    }
-
-    // Dentro del método del servicio SOAP
+    // Dentro del mÃ©todo del servicio SOAP
     public function getDebt($token, $code)
     {
 
@@ -142,11 +138,12 @@ class SoapService
                 return $newArray;
             }
 
-            //Log::info(print_r($debt, true));
+            Log::info(print_r($debt, true));
 
 // Convertir el objeto stdClass a un array asociativo
             $debt = convertStdClassToArray($debt);
 //$result = convertArray([$array]);
+
 
 // Función para reemplazar "item" por números en los índices dentro de la subclave 'item'
             function replaceItemKeysWithNumbersInSubArray($array) {
@@ -178,7 +175,6 @@ class SoapService
 // Reemplazar el índice 'item' en 'subdebts'
             $debt['subdebts'] = array($debt['subdebts']['item']);
 
-
 // Convertir el array en JSON
             //$debt = json_encode($result, JSON_PRETTY_PRINT);
 
@@ -187,7 +183,7 @@ class SoapService
             //Log::info(print_r(json_encode($debt, JSON_FORCE_OBJECT), true));
 
             /*$cliente = array( "first_name"=> " Marcos",
-                "last_name"=> "Piñero",
+                "last_name"=> "PiÃ±ero",
                 "extra"=> []);
             $debt = array("code"=> "666","alternative_code"=> "1", "ccf_code"=> "111222","ccf_client_id"=> "666", "ccf_client_data"=> $cliente,"ccf_extra"=> [], "payment_methods"=> "all", "subdebts"=> [array(
                 "unique_reference"=> "666",
@@ -200,21 +196,15 @@ class SoapService
                 ]
             )
             ]
-            );
+            );*/
 
-            Log::info(print_r($debt, true));*/
+            //Log::info(print_r($debt, true));
 
             $url = self::URL;
 
-
-
             try {
-                $client = new Client(self::getHttpHeaders());
-
-                $response = $client->post($url, [
-
-                    'body' => json_encode($debt),
-                ]);
+                // Reintenta ante fallas de conexión (las de SIMP2 son intermitentes)
+                $response = self::postConReintentos($url, json_encode($debt));
 
 
                 // Manejar la respuesta si es exitosa
@@ -241,7 +231,7 @@ class SoapService
 
 
 
-
+            //Log::info(print_r($body, true));
 
 
             return $body;
@@ -250,6 +240,65 @@ class SoapService
             //return 'Success';
         } else {
             return 'Invalid token';
+        }
+    }
+
+    /**
+     * POST a SIMP2 reintentando ante fallas de conexión (Connection refused / timeout).
+     * Las fallas de SIMP2 vienen en rachas cortas: reintentar salva la mayoría.
+     * Cada falla queda en el log con la duración y las IPs a las que resuelve
+     * el host, para diagnosticar. Si fallan todos los intentos, relanza la
+     * excepción (mismo comportamiento que antes del cambio).
+     */
+    private static function postConReintentos($url, $body, $intentos = 3)
+    {
+        // Peor caso ~50 s (3 x 10 s de timeout + 2 x 10 s de pausa)
+        @set_time_limit(120);
+        $ultimo = null;
+        for ($i = 1; $i <= $intentos; $i++) {
+            $t = microtime(true);
+            try {
+                $client = new Client(self::getHttpHeaders() + [
+                        'timeout' => 10,
+                    ]);
+                $response = $client->post($url, ['body' => $body]);
+                if ($i > 1) {
+                    Log::info('simp2 postDebt OK en el intento ' . $i . '/' . $intentos);
+                }
+                return $response;
+            } catch (ConnectException $e) {
+                $ultimo = $e;
+                $ips = @gethostbynamel(parse_url($url, PHP_URL_HOST));
+                Log::warning('simp2 postDebt falla de conexion', [
+                    'intento' => $i . '/' . $intentos,
+                    'ms'      => (int) round((microtime(true) - $t) * 1000),
+                    'ips'     => $ips ? $ips : [],
+                    'error'   => $e->getMessage(),
+                    'control' => self::probarControl(),
+                ]);
+                if ($i < $intentos) {
+                    // Las fallas vienen en rachas de 20-30 s: esperar a que pase
+                    sleep(10);
+                }
+            }
+        }
+        throw $ultimo;
+    }
+
+    /**
+     * Conexión de control a un sitio externo, en el mismo momento en que falla
+     * SIMP2: si anda, la salida a internet del SEC está bien.
+     */
+    private static function probarControl()
+    {
+        $t = microtime(true);
+        try {
+            $code = (new Client(['timeout' => 5, 'http_errors' => false]))
+                ->get('https://www.google.com/generate_204')
+                ->getStatusCode();
+            return 'ok (' . $code . ', ' . (int) round((microtime(true) - $t) * 1000) . ' ms)';
+        } catch (\Throwable $e) {
+            return 'FALLA (' . (int) round((microtime(true) - $t) * 1000) . ' ms): ' . substr($e->getMessage(), 0, 120);
         }
     }
 }
